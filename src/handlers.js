@@ -1,23 +1,30 @@
 import { randomBytes } from 'node:crypto';
-import { card, issueInvitation, registerAdmin, requireAdmin, saveExecutor, UserError } from './domain.js';
+import { card, issueInvitation, registerAdmin, requireAdmin, saveExecutor, setExecutorAccess, UserError } from './domain.js';
 import { enqueue } from './queues.js';
 import { errorCode } from './telegram.js';
 import { logger } from './logger.js';
+import { serviceCard, saveService, deleteService, serviceValue } from './services.js';
+import { serviceView, serviceDraftView, servicePrompt, serviceDeleteView, serviceList } from './service-views.js';
 
 const button = (text, callback_data) => ({ text, callback_data });
 const keyboard = rows => ({ inline_keyboard: rows });
 const idPattern = /^[1-9]\d{0,18}$/;
 const textLimit = text => String(text).slice(0,3500);
-export const menu = () => ({ text: 'Управление исполнителями', reply_markup: keyboard([
-  [button('Сгенерировать ссылку для исполнителя', 'invite')],
-  [button('Активные исполнители', 'list:active:0'), button('Неактивные исполнители', 'list:inactive:0')]
+export const menu = () => ({ text: 'Главное меню', reply_markup: keyboard([
+  [button('Исполнители', 'executors')],
+  [button('Виды работ', 'work_list:0')]
+]) });
+export const executorsMenu = () => ({ text: 'Исполнители', reply_markup: keyboard([
+  [button('Список исполнителей', 'list:all:0')],
+  [button('➕ Сгенерировать ссылку-приглашение', 'invite')],
+  [button('Меню', 'menu')]
 ]) });
 export function cardView(executor) {
-  return { text: textLimit(`Исполнитель: ${executor.name}\nТелефон: ${executor.phone || 'Не указано'}\nПочта: ${executor.email || 'Не указано'}\nВиды работ: ${executor.services.map(s => s.title + (s.active ? '' : ' (недоступна)')).join(', ') || 'Не указано'}\nСтатус: ${executor.active ? 'Активен' : 'Неактивен'}`),
+  return { text: textLimit(`Исполнитель: ${executor.name}\nТелефон: ${executor.phone || 'Не указано'}\nПочта: ${executor.email || 'Не указано'}\nВиды работ: ${executor.services.map(s => s.title + (s.active ? '' : ' (недоступна)')).join(', ') || 'Не указано'}\nСтатус: ${executor.active ? '🟢 Активен' : '🔴 Неактивен'}`),
     reply_markup: keyboard([
-      [button('Редактировать', `edit:${executor.id}`), button('Выбрать виды работ', `edit:${executor.id}`)],
-      [button(executor.active ? 'Отключить исполнителя' : 'Допустить к работе', `${executor.active ? 'disable' : 'edit'}:${executor.id}`)],
-      [button('Меню', 'menu')]
+      [button('✏️ Редактировать карточку', `profile:${executor.id}`), button('Выбрать виды работ', `edit:${executor.id}`)],
+      [button(executor.active ? 'Отключить исполнителя' : 'Допустить к работе', `${executor.active ? 'disable' : 'enable'}:${executor.id}`)],
+      [button('К списку исполнителей', 'list:all:0'), button('Меню', 'menu')]
     ]) };
 }
 
@@ -42,7 +49,7 @@ export class Handlers {
       // Registration is the only scenario that is available without an active admin.
       if (!callback && update.adminInviteHash) {
         const admin = await registerAdmin(db, update.adminInviteHash, user);
-        await reply(admin.active ? { ...menu(), text: 'Вы зарегистрированы.\nУправление исполнителями' } : { text: 'Доступ отозван. Обратитесь к владельцу бота.' }, admin.active);
+        await reply(admin.active ? { ...menu(), text: 'Вы зарегистрированы.\nГлавное меню' } : { text: 'Доступ отозван. Обратитесь к владельцу бота.' }, admin.active);
       } else {
         const admin = await requireAdmin(db, user.id);
         const data = callback?.data || '';
@@ -51,58 +58,117 @@ export class Handlers {
           draft = undefined; await reply(menu());
         } else if (callback && action === 'menu') {
           draft = undefined; await reply(menu());
+        } else if (callback && action === 'executors') {
+          draft = undefined; await reply(executorsMenu());
         } else if (callback && action === 'invite') {
-          const token = await issueInvitation(db, 'executor', admin.id);
-          ephemeral = { chat_id: message.chat.id, text: `Ссылка для исполнителя:\nhttps://t.me/${this.settings.executorUsername}?start=executor_${token}` };
-        } else if (callback && action === 'list') {
-          if (!['active', 'inactive'].includes(arg) || !/^\d{1,6}$/.test(value)) throw new UserError('Кнопка устарела. Откройте меню /start.');
-          const page = Number(value);
-          const { rows } = await db.query('SELECT id,name FROM executors WHERE active=$1 ORDER BY id LIMIT 9 OFFSET $2', [arg === 'active', page * 8]);
-          const keys = rows.slice(0,8).map(e => [button(e.name.slice(0,60), `executor:${e.id}`)]);
-          const navigation = [];
-          if (page) navigation.push(button('← Назад', `list:${arg}:${page-1}`));
-          if (rows.length > 8) navigation.push(button('Далее →', `list:${arg}:${page+1}`));
-          if (navigation.length) keys.push(navigation);
-          keys.push([button('Меню', 'menu')]);
           draft = undefined;
-          await reply({ text: `${arg === 'active' ? 'Активные' : 'Неактивные'} исполнители · страница ${page+1}${rows.length ? '' : '\nИсполнителей нет.'}`, reply_markup: keyboard(keys) });
-        } else if (callback && ['executor','edit','disable'].includes(action) && idPattern.test(arg)) {
-          if (action === 'disable') {
-            const result = await saveExecutor(db, user.id, { id: arg }, 'disable');
+          const token = await issueInvitation(db, 'executor', admin.id);
+          ephemeral = { chat_id: message.chat.id, text: `Ссылка для исполнителя:\nhttps://t.me/${this.settings.executorUsername}?start=executor_${token}`,
+            reply_markup: keyboard([[button('К исполнителям', 'executors')]]) };
+        } else if (callback && action === 'list') {
+          // Old filtered buttons now open the same unified list.
+          if (!['all', 'active', 'inactive'].includes(arg) || !/^\d{1,6}$/.test(value)) throw new UserError('Кнопка устарела. Откройте меню /start.');
+          const page = Number(value);
+          const { rows } = await db.query('SELECT id,name,active FROM executors ORDER BY id LIMIT 9 OFFSET $1', [page * 8]);
+          const keys = rows.slice(0,8).map(e => [button(`${e.name.slice(0,43)} ${e.active ? '[🟢 Активен]' : '[🔴 Неактивен]'}`, `executor:${e.id}`)]);
+          const navigation = [];
+          if (page) navigation.push(button('← Назад', `list:all:${page-1}`));
+          if (rows.length > 8) navigation.push(button('Далее →', `list:all:${page+1}`));
+          if (navigation.length) keys.push(navigation);
+          keys.push([button('К исполнителям', 'executors'), button('Меню', 'menu')]);
+          draft = undefined;
+          await reply({ text: `Список исполнителей · страница ${page+1}${rows.length ? '' : '\nИсполнителей нет.'}`, reply_markup: keyboard(keys) });
+        } else if (callback && action === 'work_list' && /^\d{1,6}$/.test(arg)) {
+          draft = undefined; await reply(await serviceList(db, Number(arg)));
+        } else if (callback && action === 'work_new') {
+          draft = { scenario: 'service', mode: 'edit', title: '', description: '', sort_order: 0, active: true,
+            field: 'title', nonce: randomBytes(6).toString('hex'), expires: Date.now()+30*60*1000 };
+          await reply(servicePrompt(draft));
+        } else if (callback && ['work_card','work_edit','work_delete'].includes(action) && idPattern.test(arg) && BigInt(arg) <= 9223372036854775807n) {
+          const service = await serviceCard(db, arg);
+          if (action === 'work_card') { draft = undefined; await reply(serviceView(service)); }
+          else {
+            draft = { ...service, scenario: 'service', mode: action === 'work_delete' ? 'delete' : 'edit',
+              nonce: randomBytes(6).toString('hex'), expires: Date.now()+30*60*1000 };
+            await reply(draft.mode === 'delete' ? serviceDeleteView(draft) : serviceDraftView(draft));
+          }
+        } else if (callback && ['work_field','work_active','work_save','work_cancel','work_confirm'].includes(action)) {
+          if (draft?.scenario !== 'service' || arg !== draft.nonce) throw new UserError('Черновик устарел или потерян после перезапуска. Откройте «Виды работ» и начните заново.');
+          if (action === 'work_cancel') {
+            const id = draft.id; draft = undefined;
+            await reply(id ? serviceView(await serviceCard(db, id)) : await serviceList(db));
+          } else if (action === 'work_confirm' && draft.mode === 'delete') {
+            const result = await deleteService(db, user.id, draft);
+            draft = undefined;
+            await reply(await serviceList(db, 0, result.archived ? 'Вид работ перенесён в архив. Связи с исполнителями и заявки сохранены.' : 'Вид работ удалён.'));
+          } else if (draft.mode === 'edit' && action !== 'work_confirm') {
+            if (action === 'work_field') {
+              if (!['title','description','sort_order'].includes(value)) throw new UserError('Кнопка устарела.');
+              draft.field = value; await reply(servicePrompt(draft));
+            } else if (action === 'work_active') {
+              draft.active = !draft.active; draft.field = undefined; await reply(serviceDraftView(draft));
+            } else {
+              const service = await saveService(db, user.id, draft);
+              draft = undefined; await reply(serviceView(service));
+            }
+          } else throw new UserError('Кнопка устарела. Откройте вид работ заново.');
+        } else if (callback && ['executor','edit','profile','enable','disable'].includes(action) && idPattern.test(arg) && BigInt(arg) <= 9223372036854775807n) {
+          if (action === 'disable' || action === 'enable') {
+            const result = await setExecutorAccess(db, user.id, arg, action === 'enable');
             draft = undefined; await reply(cardView(result));
           } else {
             const executor = await card(db, arg);
             if (action === 'executor') { draft = undefined; await reply(cardView(executor)); }
             else {
-              draft = { id: executor.id, name: executor.name, phone: executor.phone, email: executor.email,
+              draft = { scenario: 'executor', section: action === 'profile' ? 'profile' : 'services',
+                id: executor.id, name: executor.name, phone: executor.phone, email: executor.email,
                 version: executor.version, active: executor.active, serviceIds: executor.services.map(s => s.id),
                 nonce: randomBytes(6).toString('hex'), expires: Date.now()+30*60*1000 };
               await reply(await this.draftView(db, draft));
             }
           }
         } else if (callback && ['field','toggle','services','save','admit','cancel'].includes(action)) {
-          if (!draft || arg !== draft.nonce) throw new UserError('Черновик устарел или потерян после перезапуска. Откройте карточку и начните заново.');
+          if (!draft || draft.scenario !== 'executor' || arg !== draft.nonce) throw new UserError('Черновик устарел или потерян после перезапуска. Откройте карточку и начните заново.');
+          if (draft.section === 'services' && ['save','cancel'].includes(action)) {
+            throw new UserError('Виды работ сохраняются сразу при выборе. Для выхода откройте карточку исполнителя.');
+          }
           if (action === 'cancel') { const executor = await card(db, draft.id); draft = undefined; await reply(cardView(executor)); }
           else if (action === 'field') {
+            if (draft.section !== 'profile') throw new UserError('Контакты редактируются через кнопку «✏️ Редактировать карточку».');
             if (!['name','phone','email'].includes(value)) throw new UserError('Кнопка устарела.');
             draft.field = value;
-            await reply({ text: `Введите ${ { name: 'имя', phone: 'телефон', email: 'почту' }[value] }.${value === 'name' ? '' : ' Для удаления отправьте «-».'}`, reply_markup: keyboard([[button('Отмена', `cancel:${draft.nonce}`)]]) });
+            await reply({ text: `Введите ${ { name: 'имя', phone: 'телефон', email: 'почту' }[value] }.${value === 'name' ? '' : ' Для удаления отправьте «-».'}`, reply_markup: keyboard([[button('❌ Отмена', `cancel:${draft.nonce}`)]]) });
           } else if (action === 'services' || action === 'toggle') {
+            if (draft.section !== 'services') throw new UserError('Виды работ назначаются через кнопку «Выбрать виды работ».');
             const page = Number(action === 'services' ? value : pageArg);
             if (!Number.isInteger(page) || page < 0 || page > 100000) throw new UserError('Кнопка устарела.');
             if (action === 'toggle') {
-              if (!idPattern.test(value)) throw new UserError('Кнопка устарела.');
+              if (!idPattern.test(value) || BigInt(value) > 9223372036854775807n) throw new UserError('Кнопка устарела.');
               const { rows: [service] } = await db.query('SELECT active FROM services WHERE id=$1', [value]);
-              if (draft.serviceIds.includes(value)) draft.serviceIds = draft.serviceIds.filter(id => id !== value);
-              else if (service?.active) draft.serviceIds.push(value);
+              let serviceIds;
+              if (draft.serviceIds.includes(value)) serviceIds = draft.serviceIds.filter(id => id !== value);
+              else if (service?.active) serviceIds = [...draft.serviceIds, value];
               else throw new UserError('Услуга больше недоступна.');
+              // Install the new selection in memory only after successful SQL
+              // validation and the inbox transaction commit. Rejected changes
+              // must not leak into the next selection attempt.
+              const saved = await saveExecutor(db, user.id, { ...draft, serviceIds });
+              draft = { ...draft, version: saved.version, active: saved.active,
+                name: saved.name, serviceIds: saved.services.map(s => s.id) };
             }
             draft.field = undefined;
             await reply(await this.draftView(db, draft, page));
           } else {
-            const result = await saveExecutor(db, user.id, draft, action);
+            if (action === 'admit' && draft.section !== 'services') throw new UserError('Допуск выполняется в карточке исполнителя или при выборе видов работ.');
+            const result = action === 'admit'
+              ? await setExecutorAccess(db, user.id, draft.id, true)
+              : await saveExecutor(db, user.id, draft, action);
             draft = undefined; await reply(cardView(result));
           }
+        } else if (!callback && draft?.scenario === 'service' && draft.field) {
+          draft[draft.field] = serviceValue(draft.field, message.text);
+          draft.field = undefined;
+          await reply(serviceDraftView(draft));
         } else if (!callback && draft?.field && typeof message.text === 'string') {
           const text = message.text;
           const field = draft.field;
@@ -119,7 +185,7 @@ export class Handlers {
       if (!(error instanceof UserError)) throw error;
       logger.debug('action_rejected');
       // UserError is validation only: domain operations validate before any writes.
-      await reply({ text: error.message }, false);
+      await reply({ text: error.message, reply_markup: keyboard([[button('Исполнители', 'executors'), button('Виды работ', 'work_list:0')]]) }, false);
     }
     return async () => {
       if (draft) this.drafts.set(scope, draft); else this.drafts.delete(scope);
@@ -131,16 +197,22 @@ export class Handlers {
     };
   }
   async draftView(db, draft, page = 0) {
+    if (draft.section === 'profile') {
+      return { text: textLimit(`Редактирование карточки: ${draft.name}\nТелефон: ${draft.phone || 'Не указано'}\nПочта: ${draft.email || 'Не указано'}`),
+        reply_markup: keyboard([
+          [button('Имя', `field:${draft.nonce}:name`), button('Телефон', `field:${draft.nonce}:phone`), button('Почта', `field:${draft.nonce}:email`)],
+          [button('💾 Сохранить', `save:${draft.nonce}`), button('❌ Отмена', `cancel:${draft.nonce}`)]
+        ]) };
+    }
     const { rows } = await db.query(`SELECT * FROM services WHERE active OR id=ANY($1::bigint[])
       ORDER BY sort_order,id LIMIT 9 OFFSET $2`, [draft.serviceIds, page*8]);
     const keys = rows.slice(0,8).map(s => [button(`${draft.serviceIds.includes(s.id) ? '✓ ' : ''}${s.title.slice(0,45)}${s.active ? '' : ' (недоступна)'}`, `toggle:${draft.nonce}:${s.id}:${page}`)]);
     const navigation = [];
-    if (page) navigation.push(button('← Услуги', `services:${draft.nonce}:${page-1}`));
-    if (rows.length > 8) navigation.push(button('Услуги →', `services:${draft.nonce}:${page+1}`));
+    if (page) navigation.push(button('Назад', `services:${draft.nonce}:${page-1}`));
+    if (rows.length > 8) navigation.push(button('Далее', `services:${draft.nonce}:${page+1}`));
     if (navigation.length) keys.push(navigation);
-    keys.push([button('Имя', `field:${draft.nonce}:name`), button('Телефон', `field:${draft.nonce}:phone`), button('Почта', `field:${draft.nonce}:email`)]);
-    keys.push([button('Сохранить', `save:${draft.nonce}`), button('Отмена', `cancel:${draft.nonce}`)]);
     if (!draft.active) keys.push([button('Допустить к работе', `admit:${draft.nonce}`)]);
-    return { text: textLimit(`Редактирование: ${draft.name}\nТелефон: ${draft.phone || 'Не указано'}\nПочта: ${draft.email || 'Не указано'}\nВыберите виды работ. Изменения сохранятся после подтверждения.`), reply_markup: keyboard(keys) };
+    keys.push([button('К карточке исполнителя', `executor:${draft.id}`)]);
+    return { text: textLimit(`Виды работ исполнителя: ${draft.name}\nВыбор и снятие вида работ сохраняются сразу.`), reply_markup: keyboard(keys) };
   }
 }

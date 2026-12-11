@@ -13,7 +13,8 @@ const events = new Set([
   'callback_answer_failed', 'invitation_delivery_failed_generate_again', 'action_rejected'
 ]);
 const actions = new Set(['poll', 'notification', 'register_admin', 'start', 'help', 'cancel',
-  'menu', 'invite', 'list', 'executor', 'edit', 'disable', 'field', 'toggle', 'services', 'save', 'admit', 'message', 'unknown']);
+  'menu', 'invite', 'list', 'executors', 'executor', 'edit', 'profile', 'enable', 'disable', 'field', 'toggle', 'services', 'save', 'admit', 'message', 'unknown',
+  'work_list', 'work_new', 'work_card', 'work_edit', 'work_delete', 'work_field', 'work_active', 'work_save', 'work_cancel', 'work_confirm']);
 const tags = {
   method: new Set(['getMe', 'getWebhookInfo', 'getUpdates', 'deleteWebhook', 'sendMessage', 'answerCallbackQuery', 'other']),
   outcome: new Set(['success', 'error', 'cancelled', 'rollback', 'stale']),

@@ -10,6 +10,22 @@ import { Poller } from '../src/polling.js';
 import { Telegram, TelegramError, retryMs, errorCode } from '../src/telegram.js';
 import { adminInvitationConfig, issueAdminInvitation, resolveAdminBot } from '../src/admin-invitation.js';
 import { acquireLeadership } from '../src/db.js';
+import { serviceValue } from '../src/services.js';
+import { serviceDraftView, serviceDeleteView, serviceView } from '../src/service-views.js';
+
+test('service field validation, bounded views and Telegram callback size', () => {
+  assert.equal(serviceValue('title', '  Работа  '), 'Работа');
+  assert.equal(serviceValue('description', '-'), '');
+  assert.equal(serviceValue('description', 'Строка 1\nСтрока 2'), 'Строка 1\nСтрока 2');
+  assert.equal(serviceValue('sort_order', '-2147483648'), -2147483648);
+  for (const [field, value] of [['title',''],['title','a'.repeat(201)],['title','a\nb'],['description','a'.repeat(1501)],
+    ['sort_order','2147483648'],['sort_order','1.5'],['sort_order','1e2'],['active','true']]) assert.throws(() => serviceValue(field,value));
+  const draft = { id:'9223372036854775807', nonce:'a'.repeat(12), title:'я'.repeat(200), description:'я'.repeat(1500), active:true, sort_order:0 };
+  for (const view of [serviceDraftView(draft), serviceDeleteView(draft), serviceView(draft)]) {
+    assert.ok(view.text.length <= 4096);
+    for (const b of view.reply_markup.inline_keyboard.flat()) assert.ok(Buffer.byteLength(b.callback_data) <= 64);
+  }
+});
 
 const env = () => ({ DATABASE_URL: 'postgresql://test:test@127.0.0.1/jobstgbot', DATABASE_SSL_MODE: 'disable',
   ADMIN_BOT_TOKEN: '123:fake', ADMIN_NOTIFICATION_TELEGRAM_ID: '42', EXECUTOR_BOT_USERNAME: 'example_executor_bot' });

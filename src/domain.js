@@ -34,15 +34,18 @@ export async function card(db, id, lock = false) {
   return result;
 }
 export async function saveExecutor(db, userId, draft, action = 'save') {
+  if (action === 'disable') return setExecutorAccess(db, userId, draft.id, false);
   await requireAdmin(db, userId);
   const current = await card(db, draft.id, true);
-  if (action === 'disable') {
-    if (current.active) await db.query('UPDATE executors SET active=false WHERE id=$1', [draft.id]);
-    return card(db, draft.id);
-  }
   // A second admission must never overwrite the first administrator's services.
   if (action === 'admit' && current.active) return current;
   if (draft.version !== current.version) throw new UserError('Карточка уже изменена другим администратором. Откройте её заново.');
+  if (draft.section === 'profile') {
+    if (action !== 'save') throw new UserError('Допуск выполняется в карточке исполнителя или при выборе видов работ.');
+    if (!draft.name?.trim() || draft.name.length > 200) throw new UserError('Имя должно содержать от 1 до 200 символов.');
+    await db.query('UPDATE executors SET name=$2,phone=$3,email=$4 WHERE id=$1', [draft.id, draft.name, draft.phone, draft.email]);
+    return card(db, draft.id);
+  }
   const ids = [...new Set(draft.serviceIds)].sort((a,b) => BigInt(a) < BigInt(b) ? -1 : 1);
   const { rows: services } = await db.query('SELECT * FROM services WHERE id=ANY($1::bigint[]) ORDER BY id FOR SHARE', [ids]);
   const previous = new Set(current.services.map(s => s.id));
@@ -50,12 +53,29 @@ export async function saveExecutor(db, userId, draft, action = 'save') {
     throw new UserError('Выбранная услуга больше недоступна. Начните редактирование заново.');
   }
   if ((action === 'admit' || current.active) && !services.some(s => s.active)) throw new UserError('Выберите хотя бы одну активную услугу.');
-  if (!draft.name?.trim() || draft.name.length > 200) throw new UserError('Имя должно содержать от 1 до 200 символов.');
-  await db.query('UPDATE executors SET name=$2,phone=$3,email=$4,active=$5 WHERE id=$1',
-    [draft.id, draft.name, draft.phone, draft.email, action === 'admit' ? true : current.active]);
+  if (draft.section === 'services') {
+    if (action === 'admit') await db.query('UPDATE executors SET active=true WHERE id=$1', [draft.id]);
+  } else {
+    if (!draft.name?.trim() || draft.name.length > 200) throw new UserError('Имя должно содержать от 1 до 200 символов.');
+    await db.query('UPDATE executors SET name=$2,phone=$3,email=$4,active=$5 WHERE id=$1',
+      [draft.id, draft.name, draft.phone, draft.email, action === 'admit' ? true : current.active]);
+  }
   await db.query('DELETE FROM executor_services WHERE executor_id=$1', [draft.id]);
   await db.query('INSERT INTO executor_services (executor_id,service_id) SELECT $1,unnest($2::bigint[])', [draft.id, ids]);
   return card(db, draft.id);
+}
+
+// Immediate access command: no draft or assignment changes, safe to repeat.
+export async function setExecutorAccess(db, userId, id, active) {
+  await requireAdmin(db, userId);
+  const current = await card(db, id, true);
+  if (current.active === active) return current;
+  if (active) {
+    const { rows } = await db.query('SELECT id,active FROM services WHERE id=ANY($1::bigint[]) ORDER BY id FOR SHARE', [current.services.map(s => s.id)]);
+    if (!rows.some(s => s.active)) throw new UserError('Сначала выберите хотя бы один доступный вид работ. Затем нажмите «Допустить к работе».');
+  }
+  await db.query('UPDATE executors SET active=$2 WHERE id=$1', [id, active]);
+  return card(db, id);
 }
 
 // Used before persisting Telegram input: invitations never enter the inbox in plaintext.
