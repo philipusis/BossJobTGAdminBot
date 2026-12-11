@@ -10,9 +10,11 @@ const button = (text, callback_data) => ({ text, callback_data });
 const keyboard = rows => ({ inline_keyboard: rows });
 const idPattern = /^[1-9]\d{0,18}$/;
 const textLimit = text => String(text).slice(0,3500);
-export const menu = () => ({ text: 'Главное меню', reply_markup: keyboard([
+export const menu = (admin = {}) => ({ text: 'Главное меню', reply_markup: keyboard([
   [button('Исполнители', 'executors')],
-  [button('Виды работ', 'work_list:0')]
+  [button('Виды работ', 'work_list:0')],
+  [button(admin.notify_new_requests ? '🔕 Отписаться от новых запросов' : '🔔 Подписаться на новые запросы',
+    `request_notifications:${admin.notify_new_requests ? 'off' : 'on'}`)]
 ]) });
 export const executorsMenu = () => ({ text: 'Исполнители', reply_markup: keyboard([
   [button('Список исполнителей', 'list:all:0')],
@@ -49,15 +51,24 @@ export class Handlers {
       // Registration is the only scenario that is available without an active admin.
       if (!callback && update.adminInviteHash) {
         const admin = await registerAdmin(db, update.adminInviteHash, user);
-        await reply(admin.active ? { ...menu(), text: 'Вы зарегистрированы.\nГлавное меню' } : { text: 'Доступ отозван. Обратитесь к владельцу бота.' }, admin.active);
+        await reply(admin.active ? { ...menu(admin), text: 'Вы зарегистрированы.\nГлавное меню' } : { text: 'Доступ отозван. Обратитесь к владельцу бота.' }, admin.active);
       } else {
-        const admin = await requireAdmin(db, user.id);
         const data = callback?.data || '';
         const [action, arg, value, pageArg] = data.split(':');
+        // Take UPDATE immediately for subscription changes; upgrading two SHARE
+        // locks concurrently would deadlock. The target is always the sender.
+        const admin = await requireAdmin(db, user.id, { forUpdate: action === 'request_notifications' });
         if (!callback && /^\/(start|help|cancel)(?:@\w+)?(?:\s|$)/.test(message.text || '')) {
-          draft = undefined; await reply(menu());
+          draft = undefined; await reply(menu(admin));
         } else if (callback && action === 'menu') {
-          draft = undefined; await reply(menu());
+          draft = undefined; await reply(menu(admin));
+        } else if (callback && action === 'request_notifications') {
+          if (!['on', 'off'].includes(arg) || value !== undefined) throw new UserError('Кнопка устарела. Откройте меню /start.');
+          const enabled = arg === 'on';
+          await db.query('UPDATE admins SET notify_new_requests=$2 WHERE id=$1', [admin.id, enabled]);
+          draft = undefined;
+          await reply({ ...menu({ ...admin, notify_new_requests: enabled }),
+            text: enabled ? 'Вы подписаны на новые запросы.' : 'Вы отписаны от новых запросов.' });
         } else if (callback && action === 'executors') {
           draft = undefined; await reply(executorsMenu());
         } else if (callback && action === 'invite') {

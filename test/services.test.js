@@ -41,7 +41,7 @@ test('service catalog and executor navigation — isolated Windows PostgreSQL', 
   await t.test('main menu, executor submenu and unified list include inactive accounts; legacy buttons', async () => {
     const active = await executor(true), inactive = await executor(false), d = dialog();
     const menu = await d.send(null, '/start');
-    assert.deepEqual(menu.reply_markup.inline_keyboard.flat().map(b => b.text), ['Исполнители', 'Виды работ']);
+    assert.deepEqual(menu.reply_markup.inline_keyboard.flat().map(b => b.text), ['Исполнители', 'Виды работ', '🔔 Подписаться на новые запросы']);
     const submenu = await d.send('executors');
     assert.deepEqual(submenu.reply_markup.inline_keyboard.flat().map(b => b.text), ['Список исполнителей', '➕ Сгенерировать ссылку-приглашение', 'Меню']);
     for (const data of ['list:all:0', 'list:active:0', 'list:inactive:0']) {

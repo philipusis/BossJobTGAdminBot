@@ -3,8 +3,8 @@ import { createHash, randomBytes } from 'node:crypto';
 export const hashToken = token => createHash('sha256').update(token).digest('hex');
 export const newToken = () => randomBytes(24).toString('base64url');
 export class UserError extends Error {}
-export async function requireAdmin(db, userId) {
-  const { rows } = await db.query('SELECT * FROM admins WHERE telegram_user_id=$1 AND active FOR SHARE', [userId]);
+export async function requireAdmin(db, userId, { forUpdate = false } = {}) {
+  const { rows } = await db.query(`SELECT * FROM admins WHERE telegram_user_id=$1 AND active FOR ${forUpdate ? 'UPDATE' : 'SHARE'}`, [userId]);
   if (!rows[0]) throw new UserError('Доступ закрыт. Обратитесь к владельцу бота.');
   return rows[0];
 }

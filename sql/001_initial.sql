@@ -18,7 +18,8 @@ CREATE TABLE public.admins (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY CHECK (id > 0),
     telegram_user_id bigint NOT NULL UNIQUE CHECK (telegram_user_id > 0),
     name text NOT NULL,
-    active boolean NOT NULL DEFAULT true
+    active boolean NOT NULL DEFAULT true,
+    notify_new_requests boolean NOT NULL DEFAULT false
 );
 
 CREATE TABLE public.executors (
@@ -49,8 +50,12 @@ CREATE TABLE public.requests (
     client_email text,
     client_phone text,
     executor_id bigint REFERENCES public.executors(id),
-    CONSTRAINT requests_one_contact CHECK (
-        num_nonnulls(client_username, client_email, client_phone) = 1
+    client_comment text,
+    CONSTRAINT requests_at_least_one_contact CHECK (
+        num_nonnulls(client_username, client_email, client_phone) >= 1
+    ),
+    CONSTRAINT requests_comment_length CHECK (
+        client_comment IS NULL OR (btrim(client_comment) <> '' AND char_length(client_comment) <= 1500)
     ),
     CONSTRAINT requests_nonempty_contact CHECK (
         (client_username IS NULL OR btrim(client_username) <> '') AND

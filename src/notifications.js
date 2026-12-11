@@ -11,8 +11,12 @@ export async function notificationMessage(db, row, recipient) {
     if (p.protected !== false) await activeRecipient(db, row.recipient_chat_id);
     return { text: p.text, ...(p.reply_markup ? { reply_markup: p.reply_markup } : {}) };
   }
-  if (String(row.recipient_chat_id) !== String(recipient)) throw permanent('WRONG_RECIPIENT');
-  await activeRecipient(db, recipient);
+  if (['request_created', 'global_limit'].includes(p.type)) {
+    await activeRecipient(db, row.recipient_chat_id, true);
+  } else {
+    if (String(row.recipient_chat_id) !== String(recipient)) throw permanent('WRONG_RECIPIENT');
+    await activeRecipient(db, recipient);
+  }
   if (p.type === 'executor_registered' && row.executor_id) {
     const { rows: [e] } = await db.query('SELECT * FROM executors WHERE id=$1', [row.executor_id]);
     if (!e) throw permanent('EXECUTOR_NOT_FOUND');
@@ -23,16 +27,19 @@ export async function notificationMessage(db, row, recipient) {
     const { rows: [r] } = await db.query(`SELECT r.*,s.title,e.name AS executor_name FROM requests r
       JOIN services s ON s.id=r.service_id LEFT JOIN executors e ON e.id=r.executor_id WHERE r.id=$1`, [row.request_id]);
     if (!r) throw permanent('REQUEST_NOT_FOUND');
-    return { text: `Заявка №${r.id}\nКлиент: ${r.client_name}\nКонтакт: ${r.client_username ? '@'+r.client_username : r.client_email || r.client_phone}\nУслуга: ${r.title}\n${r.executor_id ? 'Исполнитель: '+r.executor_name : 'Исполнитель не назначен'}`.slice(0,4096) };
+    const contacts = [r.client_username && `Telegram: @${r.client_username}`, r.client_phone && `Телефон: ${r.client_phone}`,
+      r.client_email && `Email: ${r.client_email}`].filter(Boolean).join('\n');
+    return { text: `Запрос №${r.id}\nКлиент: ${r.client_name.slice(0,200)}\n${contacts}\nУслуга: ${r.title.slice(0,200)}\n${r.executor_id ? 'Исполнитель: '+String(r.executor_name || '').slice(0,200) : 'Исполнитель не назначен'}${r.client_comment ? '\nКомментарий: '+r.client_comment : ''}`.slice(0,4096) };
   }
   if (p.type === 'global_limit' && Number.isInteger(p.limit) && p.limit > 0 && Number.isInteger(p.window_seconds) && p.window_seconds > 0) {
     return { text: `Сработал общий лимит заявок: ${p.limit} за ${p.window_seconds} сек. Новые заявки временно ограничены.` };
   }
   throw permanent('INVALID_PAYLOAD');
 }
-async function activeRecipient(db, recipient) {
-  const { rowCount } = await db.query('SELECT 1 FROM admins WHERE telegram_user_id=$1 AND active', [recipient]);
-  if (!rowCount) throw permanent('RECIPIENT_INACTIVE');
+async function activeRecipient(db, recipient, subscription = false) {
+  const { rows: [admin] } = await db.query('SELECT notify_new_requests FROM admins WHERE telegram_user_id=$1 AND active', [recipient]);
+  if (!admin) throw permanent('RECIPIENT_INACTIVE');
+  if (subscription && !admin.notify_new_requests) throw permanent('RECIPIENT_UNSUBSCRIBED');
 }
 export async function sendNext({ pool, botId, api, settings }) {
   // Keep the bot-wide flood-control pause even when a process restarts.

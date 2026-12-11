@@ -6,13 +6,13 @@ const levels = { debug: 10, info: 20, warn: 30, error: 40, silent: Infinity };
 const context = new AsyncLocalStorage();
 const events = new Set([
   'starting', 'leadership_acquired', 'ready', 'stopping', 'stopped', 'fatal',
-  'schema_initializing', 'schema_initialized',
+  'schema_initializing', 'schema_initialized', 'schema_migrating', 'schema_migrated',
   'db_connection_lost', 'db_pool_wait', 'db_query', 'db_transaction', 'resources',
   'telegram_request', 'poll_retry', 'inbox_batch', 'inbox_process', 'inbox_recovered',
   'outbox_recovered', 'outbox_send', 'outbox_cooldown', 'update_retry', 'sender_retry',
   'callback_answer_failed', 'invitation_delivery_failed_generate_again', 'action_rejected'
 ]);
-const actions = new Set(['poll', 'notification', 'register_admin', 'start', 'help', 'cancel',
+const actions = new Set(['poll', 'notification', 'register_admin', 'start', 'help', 'cancel', 'request_notifications',
   'menu', 'invite', 'list', 'executors', 'executor', 'edit', 'profile', 'enable', 'disable', 'field', 'toggle', 'services', 'save', 'admit', 'message', 'unknown',
   'work_list', 'work_new', 'work_card', 'work_edit', 'work_delete', 'work_field', 'work_active', 'work_save', 'work_cancel', 'work_confirm']);
 const tags = {
@@ -29,7 +29,7 @@ const numericFields = new Set(['duration_ms', 'wait_ms', 'queue_wait_ms', 'attem
   'db_total', 'db_idle', 'db_waiting', 'rss_bytes', 'heap_used_bytes', 'heap_total_bytes',
   'external_bytes', 'uptime_ms', 'cpu_user_ms', 'cpu_system_ms']);
 const codes = new Set(['OPERATION_FAILED', 'ALREADY_RUNNING', 'LEADERSHIP_LOST', 'INVALID_PAYLOAD', 'SCHEMA_INCOMPLETE',
-  'WRONG_RECIPIENT', 'EXECUTOR_NOT_FOUND', 'REQUEST_NOT_FOUND', 'RECIPIENT_INACTIVE',
+  'WRONG_RECIPIENT', 'EXECUTOR_NOT_FOUND', 'REQUEST_NOT_FOUND', 'RECIPIENT_INACTIVE', 'RECIPIENT_UNSUBSCRIBED',
   'ECONNRESET', 'ECONNREFUSED', 'ECONNABORTED', 'ETIMEDOUT', 'EPIPE', 'ENOTFOUND', 'EAI_AGAIN',
   'ENETUNREACH', 'EHOSTUNREACH', 'EPERM', 'EACCES', 'ABORTED', 'TIMEOUT']);
 

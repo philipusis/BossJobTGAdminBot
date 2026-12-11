@@ -26,6 +26,9 @@ BEGIN
         VALUES (service_id, 'Schema verification');
     INSERT INTO public.admins (id, telegram_user_id, name) OVERRIDING SYSTEM VALUE
         VALUES (admin_id, 900000001, 'Schema verification');
+    IF (SELECT notify_new_requests FROM public.admins WHERE id = admin_id) IS DISTINCT FROM false THEN
+        RAISE EXCEPTION 'New administrator must start unsubscribed';
+    END IF;
     INSERT INTO public.executors (id, telegram_user_id, name) OVERRIDING SYSTEM VALUE
         VALUES (executor_id, 900000001, 'Schema verification');
     IF (SELECT active FROM public.executors WHERE id = executor_id) THEN
@@ -55,15 +58,18 @@ BEGIN
     EXCEPTION WHEN unique_violation THEN NULL;
     END;
 
+    UPDATE public.requests SET client_email = 'test@example.invalid',
+        client_username = 'schema_verification', client_comment = 'Optional comment' WHERE id = request_id;
+
     BEGIN
-        UPDATE public.requests SET client_email = 'test@example.invalid' WHERE id = request_id;
-        RAISE EXCEPTION 'Two contacts were accepted';
+        UPDATE public.requests SET client_phone = NULL,client_email = NULL,client_username = NULL WHERE id = request_id;
+        RAISE EXCEPTION 'Missing contact was accepted';
     EXCEPTION WHEN check_violation THEN NULL;
     END;
 
     BEGIN
-        UPDATE public.requests SET client_phone = NULL WHERE id = request_id;
-        RAISE EXCEPTION 'Missing contact was accepted';
+        UPDATE public.requests SET client_comment = repeat('x',1501) WHERE id = request_id;
+        RAISE EXCEPTION 'Oversized comment was accepted';
     EXCEPTION WHEN check_violation THEN NULL;
     END;
 

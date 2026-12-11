@@ -22,7 +22,7 @@ test('Windows PostgreSQL integration — isolated schema only', { timeout:90000 
   t.after(() => fixture.close());
   let nextUser = 800000;
   const adminUser = String(++nextUser), otherAdminUser = String(++nextUser);
-  await pool.query("INSERT INTO admins (telegram_user_id,name) VALUES ($1,'Test admin'),($2,'Other test admin')", [adminUser,otherAdminUser]);
+  await pool.query("INSERT INTO admins (telegram_user_id,name,notify_new_requests) VALUES ($1,'Test admin',true),($2,'Other test admin',true)", [adminUser,otherAdminUser]);
   const { rows:services } = await pool.query("INSERT INTO services (title,active) VALUES ('Test A',true),('Test B',true),('Test inactive',false) RETURNING *");
   const executor = async () => (await pool.query("INSERT INTO executors (telegram_user_id,name) VALUES ($1,'Test executor') RETURNING *", [++nextUser])).rows[0];
   const settings = { recipient:adminUser, executorUsername:'example_executor_bot', leaseSeconds:120, notificationInterval:1100, workerInterval:10, httpTimeout:40000, pollTimeout:30 };
@@ -291,14 +291,20 @@ test('Windows PostgreSQL integration — isolated schema only', { timeout:90000 
     await sendNext({pool,botId:bot,api:{call:async()=>{throw new TelegramError(403);}},settings});
     assert.equal((await pool.query("SELECT status FROM notifications WHERE bot_id=$1 AND event_key LIKE '%blocked'",[bot])).rows[0].status,'failed');
   });
-  await t.test('notifications render assigned/unassigned requests and global limits; configured active recipient enforced', async () => {
+  await t.test('notifications render requests and limits for active subscribers independently of configured recipient', async () => {
     const r=(await pool.query('SELECT id FROM requests LIMIT 1')).rows[0];
     const base={recipient_chat_id:adminUser,payload:{v:1,type:'request_created'},request_id:r.id};
     assert.match((await notificationMessage(pool,base,adminUser)).text,/Исполнитель: /);
+    await pool.query('UPDATE requests SET client_username=$2,client_phone=$3,client_email=$4,client_comment=$5 WHERE id=$1',[r.id,'Multi_contact','+79991234567','multi@example.com','Позвоните вечером']);
+    const details=(await notificationMessage(pool,base,adminUser)).text;
+    for(const text of ['@Multi_contact','+79991234567','multi@example.com','Комментарий: Позвоните вечером']) assert.ok(details.includes(text));
     await pool.query('UPDATE requests SET executor_id=NULL WHERE id=$1',[r.id]);
     assert.match((await notificationMessage(pool,base,adminUser)).text,/Исполнитель не назначен/);
     assert.match((await notificationMessage(pool,{recipient_chat_id:adminUser,payload:{v:1,type:'global_limit',limit:5,window_seconds:60}},adminUser)).text,/общий лимит/);
-    await assert.rejects(notificationMessage(pool,base,otherAdminUser),e=>e.code==='WRONG_RECIPIENT');
+    assert.match((await notificationMessage(pool,base,otherAdminUser)).text,/Запрос/);
+    await pool.query('UPDATE admins SET notify_new_requests=false WHERE telegram_user_id=$1',[adminUser]);
+    await assert.rejects(notificationMessage(pool,base,otherAdminUser),e=>e.code==='RECIPIENT_UNSUBSCRIBED');
+    await pool.query('UPDATE admins SET notify_new_requests=true WHERE telegram_user_id=$1',[adminUser]);
     await pool.query('UPDATE admins SET active=false WHERE telegram_user_id=$1',[adminUser]);
     await assert.rejects(notificationMessage(pool,base,adminUser),e=>e.code==='RECIPIENT_INACTIVE');
     await pool.query('UPDATE admins SET active=true WHERE telegram_user_id=$1',[adminUser]);
@@ -418,4 +424,79 @@ test('Windows PostgreSQL integration — isolated schema only', { timeout:90000 
     assert.equal((await pool.query('SELECT count(*)::int AS n FROM telegram_updates WHERE bot_id=700099')).rows[0].n,1);
     const next=await acquireLeadership(pool,'700099',()=>{});await next.close();
   });
+});
+
+test('administrator subscriptions: own private controls, idempotency, rollback and outbox recheck', async t => {
+  const f = await testDatabase(); t.after(() => f.close());
+  const { pool } = f, botId = '740001', userId = 840001;
+  await pool.query("INSERT INTO admins(telegram_user_id,name) VALUES($1,'Subscriber'),(840002,'Other')", [userId]);
+  const h = new Handlers({ botId, settings: {}, api: { call() { assert.fail('No real API'); } } });
+  let updateId = 0;
+  async function send(data, { fromId = userId, type = 'private', rollback = false } = {}) {
+    const row = { update_id: ++updateId, payload: data ? { callback_query: { from: { id: fromId },
+      message: { chat: { id: fromId, type } }, data } } : { message: { from: { id: fromId }, chat: { id: fromId, type }, text: '/start' } } };
+    await transaction(pool, async db => {
+      await h.handle(db, row);
+      if (rollback) throw new Error('test rollback');
+    });
+    return (await pool.query('SELECT payload FROM notifications WHERE event_key=$1', [`${botId}:${fromId}:update:${row.update_id}`])).rows[0]?.payload;
+  }
+  const flag = async () => (await pool.query('SELECT notify_new_requests FROM admins WHERE telegram_user_id=$1', [userId])).rows[0].notify_new_requests;
+  const keys = view => view.reply_markup.inline_keyboard.flat().map(b => b.callback_data);
+  assert.equal(await flag(), false);
+  assert.ok(keys(await send()).includes('request_notifications:on'));
+  for (let i=0; i<2; i++) {
+    const reply = await send('request_notifications:on');
+    assert.match(reply.text, /Вы подписаны/); assert.ok(keys(reply).includes('request_notifications:off'));
+    assert.equal(await flag(), true);
+  }
+  await assert.rejects(send('request_notifications:off', { rollback: true }), /test rollback/);
+  assert.equal(await flag(), true);
+  assert.equal(await send('request_notifications:off', { type: 'group' }), undefined);
+  assert.equal(await flag(), true);
+  assert.match((await send('request_notifications:off:840002')).text, /устарела/);
+  assert.equal(await flag(), true);
+  assert.match((await send('request_notifications:on', { fromId: 840003 })).text, /Доступ закрыт/);
+  await pool.query('UPDATE admins SET active=false WHERE telegram_user_id=$1', [userId]);
+  assert.match((await send('request_notifications:off')).text, /Доступ закрыт/);
+  assert.equal(await flag(), true);
+  await pool.query('UPDATE admins SET active=true WHERE telegram_user_id=$1', [userId]);
+  await Promise.all([send('request_notifications:off'), send('request_notifications:off')]);
+  assert.equal(await flag(), false);
+  assert.equal((await pool.query('SELECT notify_new_requests FROM admins WHERE telegram_user_id=840002')).rows[0].notify_new_requests, false);
+  assert.ok(keys(await send()).includes('request_notifications:on'));
+
+  const service = (await pool.query("INSERT INTO services(title) VALUES('Work') RETURNING id")).rows[0].id;
+  const request = (await pool.query(`INSERT INTO requests(submission_key,service_id,client_telegram_user_id,client_name,client_email)
+    VALUES('00000000-0000-4000-8000-000000000001',$1,840004,'Client','client@example.invalid') RETURNING id`, [service])).rows[0].id;
+  const senderBot = '740002', foreignBot = '740003';
+  for (const target of [senderBot, foreignBot]) await enqueue(pool, { botId: target, recipient: userId,
+    key: 'request-created:'+request, requestId: request, payload: { v: 1, type: 'request_created' } });
+  const settings = { recipient: '840002', leaseSeconds: 120, notificationInterval: 1000 };
+  await sendNext({ pool, botId: senderBot, settings, api: { call() { assert.fail('Unsubscribed recipient must not receive the request'); } } });
+  const event = (await pool.query('SELECT status,last_error FROM notifications WHERE bot_id=$1', [senderBot])).rows[0];
+  assert.deepEqual(event, { status: 'failed', last_error: 'RECIPIENT_UNSUBSCRIBED' });
+  assert.equal((await pool.query('SELECT status FROM notifications WHERE bot_id=$1', [foreignBot])).rows[0].status, 'pending');
+  await send('request_notifications:on');
+  // New subscription does not revive suppressed events.
+  assert.equal((await pool.query('SELECT status FROM notifications WHERE bot_id=$1', [senderBot])).rows[0].status, 'failed');
+  await enqueue(pool, { botId: senderBot, recipient: userId, key: 'new-request-event', requestId: request, payload: { v: 1, type: 'request_created' } });
+  let sent;
+  await sendNext({ pool, botId: senderBot, settings, api: { async call(method, params) { sent = params; return { message_id: 1 }; } } });
+  assert.equal(String(sent.chat_id), String(userId)); assert.match(sent.text, /Запрос/);
+});
+test('admin subscription migration: concurrent safe, transactional, preserves data and ready query budget', async t => {
+  const f = await testDatabase(); t.after(() => f.close());
+  await f.pool.query("INSERT INTO admins(telegram_user_id,name) VALUES(840010,'Existing')");
+  await f.pool.query('ALTER TABLE admins DROP COLUMN notify_new_requests');
+  const sql = readFileSync(new URL('../sql/003_admin_request_subscriptions.sql', import.meta.url), 'utf8');
+  await assert.rejects(ensureSchema(f.pool, { readMigration: () => sql.replace('COMMIT;', 'SELECT 1/0;\nCOMMIT;') }));
+  assert.equal((await f.pool.query("SELECT FROM information_schema.columns WHERE table_schema=$1 AND table_name='admins' AND column_name='notify_new_requests'", [f.schema])).rowCount, 0);
+  assert.deepEqual((await Promise.all([ensureSchema(f.pool), ensureSchema(f.pool)])).sort(), [false, true]);
+  assert.deepEqual((await f.pool.query('SELECT name,notify_new_requests FROM admins')).rows, [{ name: 'Existing', notify_new_requests: false }]);
+  await f.pool.query('UPDATE admins SET notify_new_requests=true');
+  let calls = 0;
+  assert.equal(await ensureSchema({ query: (...args) => { calls++; return f.pool.query(...args); } }), false);
+  assert.equal(calls, 1);
+  assert.equal((await f.pool.query('SELECT notify_new_requests FROM admins')).rows[0].notify_new_requests, true);
 });
