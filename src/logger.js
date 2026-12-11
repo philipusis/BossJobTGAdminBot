@@ -12,7 +12,7 @@ const events = new Set([
   'outbox_recovered', 'outbox_send', 'outbox_cooldown', 'update_retry', 'sender_retry',
   'callback_answer_failed', 'invitation_delivery_failed_generate_again', 'action_rejected'
 ]);
-const actions = new Set(['poll', 'notification', 'register_admin', 'start', 'help', 'cancel', 'request_notifications',
+const actions = new Set(['poll', 'notification', 'register_admin', 'start', 'help', 'cancel', 'request_notifications', 'executor_notifications',
   'menu', 'invite', 'list', 'executors', 'executor', 'edit', 'profile', 'enable', 'disable', 'field', 'toggle', 'services', 'save', 'admit', 'message', 'unknown',
   'work_list', 'work_new', 'work_card', 'work_edit', 'work_delete', 'work_field', 'work_active', 'work_save', 'work_cancel', 'work_confirm']);
 const tags = {
@@ -29,7 +29,7 @@ const numericFields = new Set(['duration_ms', 'wait_ms', 'queue_wait_ms', 'attem
   'db_total', 'db_idle', 'db_waiting', 'rss_bytes', 'heap_used_bytes', 'heap_total_bytes',
   'external_bytes', 'uptime_ms', 'cpu_user_ms', 'cpu_system_ms']);
 const codes = new Set(['OPERATION_FAILED', 'ALREADY_RUNNING', 'LEADERSHIP_LOST', 'INVALID_PAYLOAD', 'SCHEMA_INCOMPLETE',
-  'WRONG_RECIPIENT', 'EXECUTOR_NOT_FOUND', 'REQUEST_NOT_FOUND', 'RECIPIENT_INACTIVE', 'RECIPIENT_UNSUBSCRIBED',
+  'EXECUTOR_NOT_FOUND', 'REQUEST_NOT_FOUND', 'RECIPIENT_INACTIVE', 'RECIPIENT_UNSUBSCRIBED',
   'ECONNRESET', 'ECONNREFUSED', 'ECONNABORTED', 'ETIMEDOUT', 'EPIPE', 'ENOTFOUND', 'EAI_AGAIN',
   'ENETUNREACH', 'EHOSTUNREACH', 'EPERM', 'EACCES', 'ABORTED', 'TIMEOUT']);
 

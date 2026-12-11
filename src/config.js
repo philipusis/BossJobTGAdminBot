@@ -23,7 +23,6 @@ export function config(env = process.env, { databaseOnly = false } = {}) {
   };
   const databaseUrl = required('DATABASE_URL');
   const token = databaseOnly ? undefined : required('ADMIN_BOT_TOKEN', env.ADMIN_BOT_TOKEN || env.BOT_TOKEN);
-  const recipient = databaseOnly ? undefined : required('ADMIN_NOTIFICATION_TELEGRAM_ID');
   const executorUsername = databaseOnly ? undefined : required('EXECUTOR_BOT_USERNAME');
   if (missing.length) throw new ConfigError(`Заполните обязательные настройки: ${missing.join(', ')}`);
   let url;
@@ -34,7 +33,6 @@ export function config(env = process.env, { databaseOnly = false } = {}) {
     throw new ConfigError('Используйте DATABASE_SSL_MODE и DATABASE_CA_FILE вместо ssl-параметров URL');
   }
   if (!databaseOnly && !/^\d+:[A-Za-z0-9_-]+$/.test(token)) throw new ConfigError('Некорректный ADMIN_BOT_TOKEN');
-  if (!databaseOnly && !/^[1-9]\d{0,15}$/.test(recipient)) throw new ConfigError('ADMIN_NOTIFICATION_TELEGRAM_ID должен быть Telegram ID личного чата');
   if (!databaseOnly && !/^[A-Za-z][A-Za-z0-9_]{4,31}$/.test(executorUsername)) throw new ConfigError('EXECUTOR_BOT_USERNAME: укажите username без @');
   const number = (key, fallback, min, max) => {
     const n = Number(env[key] || fallback);
@@ -54,7 +52,7 @@ export function config(env = process.env, { databaseOnly = false } = {}) {
   try { level = logLevel(env.LOG_LEVEL || 'info'); }
   catch { throw new ConfigError('LOG_LEVEL: допустимы debug, info, warn, error, silent'); }
   return {
-    token, recipient, executorUsername, pollTimeout, httpTimeout, logLevel: level,
+    token, executorUsername, pollTimeout, httpTimeout, logLevel: level,
     workerInterval: number('WORKER_INTERVAL_MS', 500, 10, 10000),
     leaseSeconds: number('QUEUE_LEASE_SECONDS', 120, 90, 600),
     notificationInterval: number('NOTIFICATION_INTERVAL_MS', 1100, 1000, 10000),

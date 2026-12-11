@@ -3,7 +3,7 @@ import { retryMs, errorCode } from './telegram.js';
 import { logger, now, elapsed } from './logger.js';
 
 const permanent = code => Object.assign(new Error(code), { code, permanent: true });
-export async function notificationMessage(db, row, recipient) {
+export async function notificationMessage(db, row) {
   const p = row.payload;
   if (p?.v !== 1) throw permanent('INVALID_PAYLOAD');
   if (p.type === 'reply') {
@@ -12,10 +12,11 @@ export async function notificationMessage(db, row, recipient) {
     return { text: p.text, ...(p.reply_markup ? { reply_markup: p.reply_markup } : {}) };
   }
   if (['request_created', 'global_limit'].includes(p.type)) {
-    await activeRecipient(db, row.recipient_chat_id, true);
+    await activeRecipient(db, row.recipient_chat_id, 'notify_new_requests');
+  } else if (p.type === 'executor_registered') {
+    await activeRecipient(db, row.recipient_chat_id, 'notify_executor_registrations');
   } else {
-    if (String(row.recipient_chat_id) !== String(recipient)) throw permanent('WRONG_RECIPIENT');
-    await activeRecipient(db, recipient);
+    await activeRecipient(db, row.recipient_chat_id);
   }
   if (p.type === 'executor_registered' && row.executor_id) {
     const { rows: [e] } = await db.query('SELECT * FROM executors WHERE id=$1', [row.executor_id]);
@@ -36,10 +37,10 @@ export async function notificationMessage(db, row, recipient) {
   }
   throw permanent('INVALID_PAYLOAD');
 }
-async function activeRecipient(db, recipient, subscription = false) {
-  const { rows: [admin] } = await db.query('SELECT notify_new_requests FROM admins WHERE telegram_user_id=$1 AND active', [recipient]);
+async function activeRecipient(db, recipient, subscription) {
+  const { rows: [admin] } = await db.query('SELECT notify_new_requests,notify_executor_registrations FROM admins WHERE telegram_user_id=$1 AND active', [recipient]);
   if (!admin) throw permanent('RECIPIENT_INACTIVE');
-  if (subscription && !admin.notify_new_requests) throw permanent('RECIPIENT_UNSUBSCRIBED');
+  if (subscription && !admin[subscription]) throw permanent('RECIPIENT_UNSUBSCRIBED');
 }
 export async function sendNext({ pool, botId, api, settings }) {
   // Keep the bot-wide flood-control pause even when a process restarts.
@@ -53,7 +54,7 @@ export async function sendNext({ pool, botId, api, settings }) {
   if (!row) return 0;
   const started = now();
   try {
-    const message = await notificationMessage(pool, row, settings.recipient);
+    const message = await notificationMessage(pool, row);
     const result = await api.call('sendMessage', { chat_id: row.recipient_chat_id, ...message });
     await finishNotification(pool, row, result.message_id);
     logger.debug('outbox_send', { outcome: 'success', status: 'sent', attempt: row.attempts, duration_ms: elapsed(started) });

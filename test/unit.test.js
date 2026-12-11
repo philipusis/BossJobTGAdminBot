@@ -28,15 +28,15 @@ test('service field validation, bounded views and Telegram callback size', () =>
 });
 
 const env = () => ({ DATABASE_URL: 'postgresql://test:test@127.0.0.1/jobstgbot', DATABASE_SSL_MODE: 'disable',
-  ADMIN_BOT_TOKEN: '123:fake', ADMIN_NOTIFICATION_TELEGRAM_ID: '42', EXECUTOR_BOT_USERNAME: 'example_executor_bot' });
+  ADMIN_BOT_TOKEN: '123:fake', EXECUTOR_BOT_USERNAME: 'example_executor_bot' });
 test('configuration: environment only, fallback, actionable missing names, safe TLS', () => {
   const data = env();
   assert.equal(config(data).pollTimeout, 30);
   assert.ok(config(data).httpTimeout > 30000);
   const fallback = { ...data, ADMIN_BOT_TOKEN: '', BOT_TOKEN: '234:fake', BOT_ID: 'wrong', USER_ID: 'wrong' };
   assert.equal(config(fallback).token, '234:fake');
-  assert.equal(config(fallback).recipient, '42');
-  assert.throws(() => config({ DATABASE_URL: data.DATABASE_URL }), /ADMIN_BOT_TOKEN.*ADMIN_NOTIFICATION_TELEGRAM_ID.*EXECUTOR_BOT_USERNAME/);
+  assert.equal(config(fallback).recipient, undefined);
+  assert.throws(() => config({ DATABASE_URL: data.DATABASE_URL }), /ADMIN_BOT_TOKEN.*EXECUTOR_BOT_USERNAME/);
   assert.equal(config({ ...data, DATABASE_SSL_MODE: 'verify-full' }).db.ssl.rejectUnauthorized, true);
   assert.throws(() => config({ ...data, DATABASE_URL: data.DATABASE_URL+'?sslmode=no-verify' }), /DATABASE_SSL_MODE/);
   assert.throws(() => config({ ...data, DATABASE_SSL_MODE: 'require' }), /DATABASE_SSL_MODE/);

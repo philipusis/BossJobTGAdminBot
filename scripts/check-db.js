@@ -14,9 +14,9 @@ try {
   [['services','admins','executors','executor_services','requests','invitations','notifications','telegram_updates']]);
   if (tables.n !== 8) throw Object.assign(new Error('Schema missing'), { code: 'SCHEMA_INCOMPLETE' });
   console.log('OK: восемь таблиц общей схемы доступны.');
-  if (/^[1-9]\d+$/.test(process.env.ADMIN_NOTIFICATION_TELEGRAM_ID || '')) {
-    const { rowCount } = await pool.query('SELECT 1 FROM admins WHERE telegram_user_id=$1 AND active', [process.env.ADMIN_NOTIFICATION_TELEGRAM_ID]);
-    console.log(`Получатель уведомлений: ${rowCount ? 'активный администратор' : 'нужно зарегистрировать по приглашению или проверить доступ'}.`);
-  }
+  const { rows: [recipients] } = await pool.query(`SELECT count(*)::int AS active,
+    count(*) FILTER(WHERE notify_new_requests)::int AS subscribed,
+    count(*) FILTER(WHERE notify_executor_registrations)::int AS executor_subscribed FROM admins WHERE active`);
+  console.log(`Активных администраторов: ${recipients.active}; подписчиков на новые запросы: ${recipients.subscribed}; на регистрации исполнителей: ${recipients.executor_subscribed}.`);
 } catch (error) { console.error(`Проверка БД не пройдена: ${errorCode(error)}`); process.exitCode = 1; }
 finally { await pool?.end(); }

@@ -17,7 +17,7 @@ for (const key of ['DATABASE_URL','DATABASE_SSL_MODE','DATABASE_CA_FILE','TEST_W
   if (env[key] === undefined && local[key] !== undefined) env[key] = local[key];
 }
 // Runtime tests deliberately use a fake API, even when the owner supplied a real token.
-env.ADMIN_BOT_TOKEN = '700099:fake'; env.ADMIN_NOTIFICATION_TELEGRAM_ID = '123'; env.EXECUTOR_BOT_USERNAME = 'example_executor_bot';
+env.ADMIN_BOT_TOKEN = '700099:fake'; env.EXECUTOR_BOT_USERNAME = 'example_executor_bot';
 delete env.NODE_PATH;
 try {
   if (existsSync(join(directory,'.env')) || existsSync(join(directory,'node_modules'))) throw new Error('Isolation failed');

@@ -14,7 +14,9 @@ export const menu = (admin = {}) => ({ text: 'Главное меню', reply_ma
   [button('Исполнители', 'executors')],
   [button('Виды работ', 'work_list:0')],
   [button(admin.notify_new_requests ? '🔕 Отписаться от новых запросов' : '🔔 Подписаться на новые запросы',
-    `request_notifications:${admin.notify_new_requests ? 'off' : 'on'}`)]
+    `request_notifications:${admin.notify_new_requests ? 'off' : 'on'}`)],
+  [button(admin.notify_executor_registrations ? '🔕 Отписаться от регистраций исполнителей' : '🔔 Подписаться на регистрации исполнителей',
+    `executor_notifications:${admin.notify_executor_registrations ? 'off' : 'on'}`)]
 ]) });
 export const executorsMenu = () => ({ text: 'Исполнители', reply_markup: keyboard([
   [button('Список исполнителей', 'list:all:0')],
@@ -57,18 +59,20 @@ export class Handlers {
         const [action, arg, value, pageArg] = data.split(':');
         // Take UPDATE immediately for subscription changes; upgrading two SHARE
         // locks concurrently would deadlock. The target is always the sender.
-        const admin = await requireAdmin(db, user.id, { forUpdate: action === 'request_notifications' });
+        const admin = await requireAdmin(db, user.id, { forUpdate: ['request_notifications', 'executor_notifications'].includes(action) });
         if (!callback && /^\/(start|help|cancel)(?:@\w+)?(?:\s|$)/.test(message.text || '')) {
           draft = undefined; await reply(menu(admin));
         } else if (callback && action === 'menu') {
           draft = undefined; await reply(menu(admin));
-        } else if (callback && action === 'request_notifications') {
+        } else if (callback && ['request_notifications', 'executor_notifications'].includes(action)) {
           if (!['on', 'off'].includes(arg) || value !== undefined) throw new UserError('Кнопка устарела. Откройте меню /start.');
           const enabled = arg === 'on';
-          await db.query('UPDATE admins SET notify_new_requests=$2 WHERE id=$1', [admin.id, enabled]);
+          const field = action === 'request_notifications' ? 'notify_new_requests' : 'notify_executor_registrations';
+          const topic = action === 'request_notifications' ? 'новые запросы' : 'регистрации исполнителей';
+          await db.query(`UPDATE admins SET ${field}=$2 WHERE id=$1`, [admin.id, enabled]);
           draft = undefined;
-          await reply({ ...menu({ ...admin, notify_new_requests: enabled }),
-            text: enabled ? 'Вы подписаны на новые запросы.' : 'Вы отписаны от новых запросов.' });
+          await reply({ ...menu({ ...admin, [field]: enabled }),
+            text: enabled ? `Вы подписаны на ${topic}.` : `Вы отписаны от ${action === 'request_notifications' ? 'новых запросов' : 'регистраций исполнителей'}.` });
         } else if (callback && action === 'executors') {
           draft = undefined; await reply(executorsMenu());
         } else if (callback && action === 'invite') {
