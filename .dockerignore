@@ -1,0 +1,13 @@
+*
+!.npmrc
+!package.json
+!package-lock.json
+!index.js
+!src/
+!src/**
+!sql/
+!sql/**
+!scripts/
+scripts/*
+!scripts/migrate-db.js
+!scripts/invite-admin.js

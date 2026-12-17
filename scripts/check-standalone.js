@@ -8,7 +8,7 @@ import { loadLocalEnv } from '../src/config.js';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const directory = mkdtempSync(join(tmpdir(), 'bossjob-admin-standalone-'));
 // Copy source artifacts only; no .git, local .env, parent files or installed modules.
-for (const name of ['package.json','package-lock.json','.npmrc','.nvmrc','.node-version','.env.example','index.js','src','scripts','test','sql','docs','README.md']) {
+for (const name of ['package.json','package-lock.json','.npmrc','.node-version','.env.example','index.js','src','scripts','test','sql','docs','README.md']) {
   cpSync(join(root,name),join(directory,name),{recursive:true});
 }
 const local = loadLocalEnv({});
