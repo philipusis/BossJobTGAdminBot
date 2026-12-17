@@ -575,7 +575,7 @@ async function legacySchema(f, { subscriptions = true } = {}) {
     .replace('telegram_user_id bigint UNIQUE', 'telegram_user_id bigint NOT NULL UNIQUE')
     .replace('    client_comment text,\n', '')
     .replace(/    CONSTRAINT requests_comment_length CHECK \([\s\S]*?\),\n/, '')
-    .replace('requests_at_least_one_contact', 'requests_one_contact').replace('num_nonnulls(client_username, client_email, client_phone) >= 1', 'num_nonnulls(client_username, client_email, client_phone) = 1')
+    .replace('    CONSTRAINT requests_nonempty_contact', '    CONSTRAINT requests_one_contact CHECK (num_nonnulls(client_username, client_email, client_phone) = 1),\n    CONSTRAINT requests_nonempty_contact')
     .replaceAll('public.', `"${f.schema}".`);
   if (!subscriptions) sql = sql.replace('    active boolean NOT NULL DEFAULT true,\n    notify_new_requests boolean NOT NULL DEFAULT false,\n    notify_executor_registrations boolean NOT NULL DEFAULT false\n', '    active boolean NOT NULL DEFAULT true\n');
   await f.pool.query(sql);
@@ -588,7 +588,7 @@ test('full catalog parity: fresh initialization equals manual and automatic migr
   const expected = await schemaSnapshot(fresh.pool, fresh.schema);
   assert.equal(expected.tables.length, 8);
   assert.equal(expected.columns.length, 64);
-  assert.equal(expected.constraints.length, 47);
+  assert.equal(expected.constraints.length, 46);
   assert.equal(expected.indexes.length, 26);
   assert.equal(expected.sequences.length, 6);
   for (const mode of ['manual', 'automatic']) {
@@ -606,7 +606,7 @@ test('full catalog parity: fresh initialization equals manual and automatic migr
         return run({ pool: createPool({ ...old.settings.db, options: old.options }), api, settings: {},
           signal: stop.signal, onReady() { stop.abort(); } });
       }
-      for (const name of ['002_request_details.sql', '003_admin_request_subscriptions.sql', '004_executor_registration_subscriptions.sql', '005_manual_executors.sql', '006_request_comment_length.sql']) {
+      for (const name of ['002_request_details.sql', '003_admin_request_subscriptions.sql', '004_executor_registration_subscriptions.sql', '005_manual_executors.sql', '006_request_comment_length.sql', '007_optional_request_contacts.sql']) {
         await old.pool.query(readFileSync(new URL('../sql/'+name, import.meta.url), 'utf8').replaceAll('public.', `"${old.schema}".`));
       }
     };
