@@ -30,7 +30,8 @@ export async function notificationMessage(db, row) {
     if (!r) throw permanent('REQUEST_NOT_FOUND');
     const contacts = [r.client_username && `Telegram: @${r.client_username}`, r.client_phone && `Телефон: ${r.client_phone}`,
       r.client_email && `Email: ${r.client_email}`].filter(Boolean).join('\n');
-    return { text: `Запрос №${r.id}\nКлиент: ${r.client_name.slice(0,200)}\n${contacts}\nУслуга: ${r.title.slice(0,200)}\n${r.executor_id ? 'Исполнитель: '+String(r.executor_name || '').slice(0,200) : 'Исполнитель не назначен'}${r.client_comment ? '\nКомментарий: '+r.client_comment : ''}`.slice(0,4096) };
+    const text = `Запрос №${r.id}\nКлиент: ${r.client_name.slice(0,200)}\n${contacts}\nУслуга: ${r.title.slice(0,200)}\n${r.executor_id ? 'Исполнитель: '+String(r.executor_name || '').slice(0,200) : 'Исполнитель не назначен'}${r.client_comment ? '\nКомментарий: '+r.client_comment : ''}`;
+    return { text: [...text].slice(0,4096).join('') };
   }
   if (p.type === 'global_limit' && Number.isInteger(p.limit) && p.limit > 0 && Number.isInteger(p.window_seconds) && p.window_seconds > 0) {
     return { text: `Сработал общий лимит заявок: ${p.limit} за ${p.window_seconds} сек. Новые заявки временно ограничены.` };

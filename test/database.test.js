@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
+import { schemaSnapshot, schemaDifferences } from './schema-snapshot.js';
 import { testDatabase } from './local-db.js';
 import { transaction, acquireLeadership, createPool } from '../src/db.js';
 import { hashToken, issueInvitation, registerAdmin, card, saveExecutor, UserError } from '../src/domain.js';
@@ -295,9 +296,10 @@ test('Windows PostgreSQL integration — isolated schema only', { timeout:90000 
     const r=(await pool.query('SELECT id FROM requests LIMIT 1')).rows[0];
     const base={recipient_chat_id:adminUser,payload:{v:1,type:'request_created'},request_id:r.id};
     assert.match((await notificationMessage(pool,base)).text,/Исполнитель: /);
-    await pool.query('UPDATE requests SET client_username=$2,client_phone=$3,client_email=$4,client_comment=$5 WHERE id=$1',[r.id,'Multi_contact','+79991234567','multi@example.com','Позвоните вечером']);
+    const comment = '🔧'.repeat(3000);
+    await pool.query('UPDATE requests SET client_username=$2,client_phone=$3,client_email=$4,client_comment=$5 WHERE id=$1',[r.id,'Multi_contact','+79991234567','multi@example.com',comment]);
     const details=(await notificationMessage(pool,base)).text;
-    for(const text of ['@Multi_contact','+79991234567','multi@example.com','Комментарий: Позвоните вечером']) assert.ok(details.includes(text));
+    for(const text of ['@Multi_contact','+79991234567','multi@example.com',`Комментарий: ${comment}`]) assert.ok(details.includes(text));
     await pool.query('UPDATE requests SET executor_id=NULL WHERE id=$1',[r.id]);
     assert.match((await notificationMessage(pool,base)).text,/Исполнитель не назначен/);
     assert.match((await notificationMessage(pool,{recipient_chat_id:adminUser,payload:{v:1,type:'global_limit',limit:5,window_seconds:60}})).text,/общий лимит/);
@@ -565,4 +567,61 @@ test('admin migration 004 rolls back failures, is concurrent safe and preserves 
   await f.pool.query('UPDATE admins SET notify_executor_registrations=true');
   assert.equal(await ensureSchema(f.pool),false);
   assert.equal((await f.pool.query('SELECT notify_executor_registrations FROM admins')).rows[0].notify_executor_registrations,true);
+});
+
+async function legacySchema(f, { subscriptions = true } = {}) {
+  let sql = readFileSync(new URL('../sql/001_initial.sql', import.meta.url), 'utf8')
+    .replace("    executor_id bigint REFERENCES public.executors(id) CHECK (executor_id IS NULL OR kind = 'executor'),\n", '')
+    .replace('telegram_user_id bigint UNIQUE', 'telegram_user_id bigint NOT NULL UNIQUE')
+    .replace('    client_comment text,\n', '')
+    .replace(/    CONSTRAINT requests_comment_length CHECK \([\s\S]*?\),\n/, '')
+    .replace('requests_at_least_one_contact', 'requests_one_contact').replace('num_nonnulls(client_username, client_email, client_phone) >= 1', 'num_nonnulls(client_username, client_email, client_phone) = 1')
+    .replaceAll('public.', `"${f.schema}".`);
+  if (!subscriptions) sql = sql.replace('    active boolean NOT NULL DEFAULT true,\n    notify_new_requests boolean NOT NULL DEFAULT false,\n    notify_executor_registrations boolean NOT NULL DEFAULT false\n', '    active boolean NOT NULL DEFAULT true\n');
+  await f.pool.query(sql);
+  const cols = await f.pool.query("SELECT FROM information_schema.columns WHERE table_schema=$1 AND table_name='requests' AND column_name='client_comment'", [f.schema]);
+  assert.equal(cols.rowCount, 0);
+}
+test('full catalog parity: fresh initialization equals manual and automatic migrations, including column order', async t => {
+  const fresh = await testDatabase();
+  t.after(() => fresh.close());
+  const expected = await schemaSnapshot(fresh.pool, fresh.schema);
+  assert.equal(expected.tables.length, 8);
+  assert.equal(expected.columns.length, 64);
+  assert.equal(expected.constraints.length, 47);
+  assert.equal(expected.indexes.length, 26);
+  assert.equal(expected.sequences.length, 6);
+  for (const mode of ['manual', 'automatic']) {
+    const old = await testDatabase({ empty: true });
+    t.after(() => old.close());
+    await legacySchema(old, { subscriptions: false });
+    const service = (await old.pool.query("INSERT INTO services(title) VALUES('Preserved') RETURNING id")).rows[0].id;
+    await old.pool.query("INSERT INTO admins(telegram_user_id,name) VALUES(800009001,'Preserved')");
+    const request = (await old.pool.query(`INSERT INTO requests(submission_key,service_id,client_telegram_user_id,client_name,client_phone)
+      VALUES(gen_random_uuid(),$1,987,'Preserved','1234567') RETURNING *`, [service])).rows[0];
+    const migrate = async () => {
+      if (mode === 'automatic') {
+        const stop = new AbortController();
+        const api = { call: async method => method === 'getMe' ? { id: 700096 } : true };
+        return run({ pool: createPool({ ...old.settings.db, options: old.options }), api, settings: {},
+          signal: stop.signal, onReady() { stop.abort(); } });
+      }
+      for (const name of ['002_request_details.sql', '003_admin_request_subscriptions.sql', '004_executor_registration_subscriptions.sql', '005_manual_executors.sql', '006_request_comment_length.sql']) {
+        await old.pool.query(readFileSync(new URL('../sql/'+name, import.meta.url), 'utf8').replaceAll('public.', `"${old.schema}".`));
+      }
+    };
+    await migrate();
+    assert.deepEqual(await schemaSnapshot(old.pool, old.schema), expected, mode);
+    assert.deepEqual((await old.pool.query('SELECT * FROM requests')).rows, [{ ...request, client_comment: null }]);
+    assert.equal((await old.pool.query('SELECT notify_new_requests FROM admins')).rows[0].notify_new_requests, false);
+    await old.pool.query('UPDATE admins SET notify_new_requests=true');
+    await migrate();
+    assert.deepEqual(await schemaSnapshot(old.pool, old.schema), expected, mode+' repeated');
+    assert.equal((await old.pool.query('SELECT notify_new_requests FROM admins')).rows[0].notify_new_requests, true);
+  }
+  // Ensure the comparison detects definition drift, not just names/counts.
+  await fresh.pool.query('ALTER TABLE admins ALTER COLUMN notify_new_requests SET DEFAULT true');
+  assert.deepEqual(schemaDifferences(expected, await schemaSnapshot(fresh.pool, fresh.schema)), ['columns']);
+  await fresh.pool.query('DROP INDEX requests_executor_idx');
+  assert.deepEqual(schemaDifferences(expected, await schemaSnapshot(fresh.pool, fresh.schema)).sort(), ['columns', 'indexes']);
 });

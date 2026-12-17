@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { card, issueInvitation, registerAdmin, requireAdmin, saveExecutor, setExecutorAccess, UserError } from './domain.js';
+import { card, deleteExecutor, issueExecutorInvitation, issueInvitation, registerAdmin, requireAdmin, saveExecutor, setExecutorAccess, UserError } from './domain.js';
 import { enqueue } from './queues.js';
 import { errorCode } from './telegram.js';
 import { logger } from './logger.js';
@@ -20,14 +20,19 @@ export const menu = (admin = {}) => ({ text: 'Главное меню', reply_ma
 ]) });
 export const executorsMenu = () => ({ text: 'Исполнители', reply_markup: keyboard([
   [button('Список исполнителей', 'list:all:0')],
+  [button('Добавить исполнителя вручную', 'executor_new')],
   [button('➕ Сгенерировать ссылку-приглашение', 'invite')],
   [button('Меню', 'menu')]
 ]) });
+const invitationStatus = accepted => accepted ? 'Приглашение принято' : 'Приглашение не принято';
+const invitationButtons = (id, accepted) => accepted ? [] : [[button('Ссылка-приглашение', `executor_invite:${id}`)]];
 export function cardView(executor) {
-  return { text: textLimit(`Исполнитель: ${executor.name}\nТелефон: ${executor.phone || 'Не указано'}\nПочта: ${executor.email || 'Не указано'}\nВиды работ: ${executor.services.map(s => s.title + (s.active ? '' : ' (недоступна)')).join(', ') || 'Не указано'}\nСтатус: ${executor.active ? '🟢 Активен' : '🔴 Неактивен'}`),
+  return { text: textLimit(`Исполнитель: ${executor.name}\n${invitationStatus(executor.telegram_user_id)}\nТелефон: ${executor.phone || 'Не указано'}\nПочта: ${executor.email || 'Не указано'}\nВиды работ: ${executor.services.map(s => s.title + (s.active ? '' : ' (недоступна)')).join(', ') || 'Не указано'}\nСтатус: ${executor.active ? '🟢 Активен' : '🔴 Неактивен'}`),
     reply_markup: keyboard([
+      ...invitationButtons(executor.id, executor.telegram_user_id),
       [button('✏️ Редактировать карточку', `profile:${executor.id}`), button('Выбрать виды работ', `edit:${executor.id}`)],
       [button(executor.active ? 'Отключить исполнителя' : 'Допустить к работе', `${executor.active ? 'disable' : 'enable'}:${executor.id}`)],
+      ...(executor.hasRequests ? [] : [[button('Удалить исполнителя', `executor_delete:${executor.id}`)]]),
       [button('К списку исполнителей', 'list:all:0'), button('Меню', 'menu')]
     ]) };
 }
@@ -75,17 +80,19 @@ export class Handlers {
             text: enabled ? `Вы подписаны на ${topic}.` : `Вы отписаны от ${action === 'request_notifications' ? 'новых запросов' : 'регистраций исполнителей'}.` });
         } else if (callback && action === 'executors') {
           draft = undefined; await reply(executorsMenu());
-        } else if (callback && action === 'invite') {
-          draft = undefined;
-          const token = await issueInvitation(db, 'executor', admin.id);
-          ephemeral = { chat_id: message.chat.id, text: `Ссылка для исполнителя:\nhttps://t.me/${this.settings.executorUsername}?start=executor_${token}`,
-            reply_markup: keyboard([[button('К исполнителям', 'executors')]]) };
+        } else if (callback && (action === 'invite' || action === 'executor_invite' && idPattern.test(arg) && BigInt(arg) <= 9223372036854775807n)) {
+          const personal = action === 'executor_invite';
+          if (!personal) draft = undefined;
+          const { token, name } = personal ? await issueExecutorInvitation(db, arg, admin.id)
+            : { token: await issueInvitation(db, 'executor', admin.id) };
+          ephemeral = { chat_id: message.chat.id, text: `Ссылка для исполнителя${personal ? ' «' + name + '»' : ''}:\nhttps://t.me/${this.settings.executorUsername}?start=executor_${token}`,
+            reply_markup: keyboard([[personal ? button('К карточке исполнителя', `executor:${arg}`) : button('К исполнителям', 'executors')]]) };
         } else if (callback && action === 'list') {
           // Old filtered buttons now open the same unified list.
           if (!['all', 'active', 'inactive'].includes(arg) || !/^\d{1,6}$/.test(value)) throw new UserError('Кнопка устарела. Откройте меню /start.');
           const page = Number(value);
-          const { rows } = await db.query('SELECT id,name,active FROM executors ORDER BY id LIMIT 9 OFFSET $1', [page * 8]);
-          const keys = rows.slice(0,8).map(e => [button(`${e.name.slice(0,43)} ${e.active ? '[🟢 Активен]' : '[🔴 Неактивен]'}`, `executor:${e.id}`)]);
+          const { rows } = await db.query('SELECT id,name,active,telegram_user_id FROM executors ORDER BY id LIMIT 9 OFFSET $1', [page * 8]);
+          const keys = rows.slice(0,8).map(e => [button(`${e.name.slice(0,43)} ${!e.telegram_user_id ? '[Приглашение не принято]' : e.active ? '[🟢 Активен]' : '[🔴 Неактивен]'}`, `executor:${e.id}`)]);
           const navigation = [];
           if (page) navigation.push(button('← Назад', `list:all:${page-1}`));
           if (rows.length > 8) navigation.push(button('Далее →', `list:all:${page+1}`));
@@ -127,15 +134,29 @@ export class Handlers {
               draft = undefined; await reply(serviceView(service));
             }
           } else throw new UserError('Кнопка устарела. Откройте вид работ заново.');
-        } else if (callback && ['executor','edit','profile','enable','disable'].includes(action) && idPattern.test(arg) && BigInt(arg) <= 9223372036854775807n) {
+        } else if (callback && action === 'executor_confirm') {
+          if (draft?.scenario !== 'executor_delete' || arg !== draft.nonce) throw new UserError('Подтверждение устарело. Откройте карточку заново.');
+          await deleteExecutor(db, user.id, draft);
+          draft = undefined;
+          await reply({ text: 'Исполнитель удалён из базы данных.', reply_markup: keyboard([[button('К списку исполнителей', 'list:all:0')]]) });
+        } else if (callback && (action === 'executor_new' || ['executor','edit','profile','enable','disable','executor_delete'].includes(action) && idPattern.test(arg) && BigInt(arg) <= 9223372036854775807n)) {
           if (action === 'disable' || action === 'enable') {
             const result = await setExecutorAccess(db, user.id, arg, action === 'enable');
             draft = undefined; await reply(cardView(result));
           } else {
-            const executor = await card(db, arg);
+            const id = action === 'executor_new'
+              ? (await db.query("INSERT INTO executors (name) VALUES ('Новый исполнитель') RETURNING id")).rows[0].id : arg;
+            const executor = await card(db, id);
             if (action === 'executor') { draft = undefined; await reply(cardView(executor)); }
+            else if (action === 'executor_delete') {
+              if (executor.hasRequests) throw new UserError('Удаление невозможно: у исполнителя есть назначенные заявки.');
+              draft = { scenario: 'executor_delete', id, version: executor.version,
+                nonce: randomBytes(6).toString('hex'), expires: Date.now()+30*60*1000 };
+              await reply({ text: `Удалить исполнителя «${executor.name}» из базы данных? Его персональные ссылки-приглашения перестанут действовать.`,
+                reply_markup: keyboard([[button('Да, удалить', `executor_confirm:${draft.nonce}`), button('Отмена', `executor:${id}`)]]) });
+            }
             else {
-              draft = { scenario: 'executor', section: action === 'profile' ? 'profile' : 'services',
+              draft = { scenario: 'executor', section: action === 'edit' ? 'services' : 'profile', accepted: Boolean(executor.telegram_user_id),
                 id: executor.id, name: executor.name, phone: executor.phone, email: executor.email,
                 version: executor.version, active: executor.active, serviceIds: executor.services.map(s => s.id),
                 nonce: randomBytes(6).toString('hex'), expires: Date.now()+30*60*1000 };
@@ -213,8 +234,9 @@ export class Handlers {
   }
   async draftView(db, draft, page = 0) {
     if (draft.section === 'profile') {
-      return { text: textLimit(`Редактирование карточки: ${draft.name}\nТелефон: ${draft.phone || 'Не указано'}\nПочта: ${draft.email || 'Не указано'}`),
+      return { text: textLimit(`Редактирование карточки: ${draft.name}\n${invitationStatus(draft.accepted)}\nТелефон: ${draft.phone || 'Не указано'}\nПочта: ${draft.email || 'Не указано'}`),
         reply_markup: keyboard([
+          ...invitationButtons(draft.id, draft.accepted),
           [button('Имя', `field:${draft.nonce}:name`), button('Телефон', `field:${draft.nonce}:phone`), button('Почта', `field:${draft.nonce}:email`)],
           [button('💾 Сохранить', `save:${draft.nonce}`), button('❌ Отмена', `cancel:${draft.nonce}`)]
         ]) };

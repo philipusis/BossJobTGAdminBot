@@ -24,14 +24,37 @@ export async function issueInvitation(db, kind, adminId = null) {
   await db.query('INSERT INTO invitations (kind,token_hash,created_by_admin_id) VALUES ($1,$2,$3)', [kind, hashToken(token), adminId]);
   return token;
 }
+export async function issueExecutorInvitation(db, executorId, adminId) {
+  const { rows: [executor] } = await db.query('SELECT name,telegram_user_id FROM executors WHERE id=$1 FOR SHARE', [executorId]);
+  if (!executor) throw new UserError('Исполнитель не найден.');
+  if (executor.telegram_user_id) throw new UserError('Исполнитель уже принял приглашение.');
+  const token = newToken();
+  await db.query(`INSERT INTO invitations (kind,token_hash,created_by_admin_id,executor_id)
+    VALUES ('executor',$1,$2,$3)`, [hashToken(token), adminId, executorId]);
+  return { token, name: executor.name };
+}
 export async function card(db, id, lock = false) {
   const { rows: [executor] } = await db.query(`SELECT * FROM executors WHERE id=$1${lock ? ' FOR UPDATE' : ''}`, [id]);
   if (!executor) throw new UserError('Исполнитель не найден. Откройте список заново.');
   const { rows: services } = await db.query(`SELECT s.* FROM services s JOIN executor_services es ON es.service_id=s.id
     WHERE es.executor_id=$1 ORDER BY s.id`, [id]);
-  const result = { ...executor, services };
-  result.version = hashToken(JSON.stringify([executor.name, executor.phone, executor.email, executor.active, services.map(s => s.id)]));
+  const { rows: [usage] } = await db.query('SELECT EXISTS(SELECT FROM requests WHERE executor_id=$1) AS assigned', [id]);
+  const result = { ...executor, services, hasRequests: usage.assigned };
+  result.version = hashToken(JSON.stringify([executor.telegram_user_id, executor.name, executor.phone, executor.email, executor.active, services.map(s => s.id)]));
   return result;
+}
+export async function deleteExecutor(db, userId, draft) {
+  await requireAdmin(db, userId);
+  // Lock the parent before reading requests so a concurrent assignment either
+  // commits first and is visible, or waits until this transaction finishes.
+  const current = await card(db, draft.id, true);
+  if (current.hasRequests) throw new UserError('Удаление невозможно: у исполнителя есть назначенные заявки.');
+  if (current.version !== draft.version) throw new UserError('Карточка изменилась. Откройте её заново и проверьте данные перед удалением.');
+  await db.query('DELETE FROM invitations WHERE executor_id=$1', [current.id]);
+  await db.query('DELETE FROM executor_services WHERE executor_id=$1', [current.id]);
+  await db.query("DELETE FROM notifications WHERE executor_id=$1 AND status IN ('pending','sending')", [current.id]);
+  await db.query('UPDATE notifications SET executor_id=NULL WHERE executor_id=$1', [current.id]);
+  await db.query('DELETE FROM executors WHERE id=$1', [current.id]);
 }
 export async function saveExecutor(db, userId, draft, action = 'save') {
   if (action === 'disable') return setExecutorAccess(db, userId, draft.id, false);

@@ -8,6 +8,7 @@
   "packageManager": "npm@10.9.9",
   "scripts": {
     "start": "node index.js",
+    "migrate:db": "node scripts/migrate-db.js",
     "check:db": "node scripts/check-db.js",
     "check:telegram": "node scripts/check-telegram.js",
     "check:standalone": "node scripts/check-standalone.js",

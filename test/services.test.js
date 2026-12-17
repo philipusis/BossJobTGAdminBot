@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { testDatabase } from './local-db.js';
 import { transaction } from '../src/db.js';
-import { card, saveExecutor } from '../src/domain.js';
+import { card, hashToken, saveExecutor } from '../src/domain.js';
 import { saveService, serviceCard, deleteService } from '../src/services.js';
 import { Handlers } from '../src/handlers.js';
 import { persistBatch, claimUpdate, processUpdate } from '../src/queues.js';
@@ -43,7 +43,7 @@ test('service catalog and executor navigation — isolated Windows PostgreSQL', 
     const menu = await d.send(null, '/start');
     assert.deepEqual(menu.reply_markup.inline_keyboard.flat().map(b => b.text), ['Исполнители', 'Виды работ', '🔔 Подписаться на новые запросы', '🔔 Подписаться на регистрации исполнителей']);
     const submenu = await d.send('executors');
-    assert.deepEqual(submenu.reply_markup.inline_keyboard.flat().map(b => b.text), ['Список исполнителей', '➕ Сгенерировать ссылку-приглашение', 'Меню']);
+    assert.deepEqual(submenu.reply_markup.inline_keyboard.flat().map(b => b.text), ['Список исполнителей', 'Добавить исполнителя вручную', '➕ Сгенерировать ссылку-приглашение', 'Меню']);
     for (const data of ['list:all:0', 'list:active:0', 'list:inactive:0']) {
       const list = await d.send(data), buttons = list.reply_markup.inline_keyboard.flat();
       assert.ok(buttons.some(b => b.callback_data === `executor:${active.id}`));
@@ -58,6 +58,59 @@ test('service catalog and executor navigation — isolated Windows PostgreSQL', 
     for (let i=0; i<7; i++) await executor(false);
     assert.ok((await d.send('list:all:0')).reply_markup.inline_keyboard.flat().some(b => b.callback_data === 'list:all:1'));
     assert.ok((await d.send('list:all:1')).reply_markup.inline_keyboard.flat().some(b => b.callback_data === 'list:all:0'));
+  });
+
+  await t.test('manual profile opens in edit mode, appears in list and issues a targeted invitation', async () => {
+    const d = dialog();
+    const view = await d.send('executor_new');
+    const { id, nonce } = d.draft();
+    assert.match(view.text, /Приглашение не принято/);
+    const invite = view.reply_markup.inline_keyboard.flat().find(b => b.text === 'Ссылка-приглашение');
+    await d.send(`field:${nonce}:name`);
+    await d.send(null, 'Анна');
+    await d.send(invite.callback_data);
+    const token = d.calls[0].params.text.match(/start=executor_([A-Za-z0-9_-]+)/)[1];
+    const invitation = (await pool.query('SELECT executor_id FROM invitations WHERE token_hash=$1', [hashToken(token)])).rows[0];
+    assert.equal(invitation.executor_id, id);
+    await d.send(`save:${nonce}`);
+    const { rows: [{ page }] } = await pool.query('SELECT count(*) / 8 AS page FROM executors WHERE id < $1', [id]);
+    const list = await d.send(`list:all:${page}`);
+    assert.ok(list.reply_markup.inline_keyboard.flat().some(b => b.callback_data === `executor:${id}` && /Анна.*не принято/.test(b.text)));
+    await pool.query('UPDATE executors SET telegram_user_id=$2 WHERE id=$1', [id, ++nextUser]);
+    assert.match((await d.send(`executor:${id}`)).text, /Приглашение принято/);
+    assert.match((await d.send(invite.callback_data)).text, /уже принял/);
+  });
+
+  await t.test('delete a prepared executor after confirmation, invalidate its link and preserve the catalog', async () => {
+    const d = dialog(), service = await create('Вид работ для удаляемого исполнителя');
+    await d.send('executor_new');
+    const { id } = d.draft();
+    await d.send(`executor_invite:${id}`);
+    await pool.query('INSERT INTO executor_services VALUES ($1,$2)', [id, service.id]);
+    const view = await d.send(`executor:${id}`);
+    const remove = view.reply_markup.inline_keyboard.flat().find(b => b.text === 'Удалить исполнителя').callback_data;
+    const prompt = await d.send(remove);
+    const [confirm, cancel] = prompt.reply_markup.inline_keyboard[0];
+    await d.send(cancel.callback_data);
+    assert.match((await d.send(confirm.callback_data)).text, /устарело/);
+    assert.equal((await card(pool, id)).id, id);
+    await d.send(remove);
+    const confirmed = await d.send(`executor_confirm:${d.draft().nonce}`);
+    assert.match(confirmed.text, /удалён из базы/);
+    await assert.rejects(card(pool, id), /не найден/);
+    assert.equal((await pool.query('SELECT FROM invitations WHERE executor_id=$1', [id])).rowCount, 0);
+    assert.equal((await serviceCard(pool, service.id)).id, service.id);
+  });
+
+  await t.test('assignment after deletion preview blocks confirmation and hides the delete button', async () => {
+    const e = await executor(true), d = dialog(), service = await create('Назначенная заявка');
+    await d.send(`executor_delete:${e.id}`);
+    await pool.query(`INSERT INTO requests(submission_key,service_id,client_telegram_user_id,client_name,client_phone,executor_id)
+      VALUES($1,$2,999,'Клиент','123',$3)`, [randomUUID(), service.id, e.id]);
+    assert.match((await d.send(`executor_confirm:${d.draft().nonce}`)).text, /есть назначенные заявки/);
+    const view = await d.send(`executor:${e.id}`);
+    assert.ok(!view.reply_markup.inline_keyboard.flat().some(b => b.text === 'Удалить исполнителя'));
+    assert.equal((await card(pool, e.id)).hasRequests, true);
   });
 
   await t.test('work selection saves immediately, hides save/cancel/disable and leaves profile editing separate', async () => {
